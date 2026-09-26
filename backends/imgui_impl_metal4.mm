@@ -27,6 +27,7 @@
 //  2026-11-05: [Docking] Present secondary viewport windows without vsync by default, matching other backends. Added ImGui_ImplMetal_SetDisplaySyncEnabled(). (#9501, #9608)
 //  2026-10-30: Metal 4: add the render target texture passed to NewFrame() to the residency set, evicting drawables unused for a few frames. (#9549)
 //  2026-10-06: Added support for render passes with multiple color attachments: we render to the first one and leave the others untouched. (#9574)
+//  2026-09-26: Metal 4: evict textures not drawn for framesInFlight+2 frames from the residency set (fixes user textures never being released).
 //  2026-09-07: Round framebuffer dimensions to the nearest integer instead of truncating them. (#9538, 9515, #8628)
 //  2026-08-06: Metal 4: fixed resizing windows losing framebuffer scale. (#6828, #8856)
 //  2026-07-07: Metal 4: Added metal-cpp support. (#9461)
@@ -165,15 +166,21 @@ bool ImGui_ImplMetal4_CreateDeviceObjects(MTL::Device* device)
 #pragma mark - Dear ImGui Metal Backend API
 
 // A texture used this frame must be in the residency set: the render target (it comes from the app, e.g. a CAMetalLayer
-// drawable) or a texture a draw samples (a user texture or one of our ImTextureData textures). The set retains it, which
-// keeps it alive until its last frame has completed on the GPU (Metal 4 command buffers don't retain their resources).
-static void ImGui_ImplMetal4_TrackResidentTexture(Metal4Context* ctx, id<MTLTexture> texture)
+// drawable) or a texture a draw samples (a user texture or one of our ImTextureData textures). The residentTextures map
+// and the set hold strong references, which keep it alive until its last frame has completed on the GPU (Metal 4
+// command buffers don't retain their resources). Returns true if it was added to the set: the caller commits it.
+static bool ImGui_ImplMetal4_TrackResidentTexture(Metal4Context* ctx, id<MTLTexture> texture)
 {
     if (texture == nil)
-        return;
+        return false;
+    bool added = false;
     if ([ctx.residentTextures objectForKey:texture] == nil)
+    {
         [ctx.residencySet addAllocation:texture];
+        added = true;
+    }
     [ctx.residentTextures setObject:@(ctx.residencyFrameCounter) forKey:texture];
+    return added;
 }
 
 void ImGui_ImplMetal4_NewFrame(MTL4RenderPassDescriptor* renderPassDescriptor, int frameInFlightIndex)
@@ -208,9 +215,10 @@ void ImGui_ImplMetal4_NewFrame(MTL4RenderPassDescriptor* renderPassDescriptor, i
         [ctx.residencySet removeAllocation:texture];
         [ctx.residentTextures removeObjectForKey:texture];
     }
-    if (staleTextures != nil)
+    // Commit here rather than relying on RenderDrawData, which returns early when there is nothing to draw.
+    bool drawableAdded = ImGui_ImplMetal4_TrackResidentTexture(ctx, renderPassDescriptor.colorAttachments[0].texture);
+    if (staleTextures != nil || drawableAdded)
         [ctx.residencySet commit];
-    ImGui_ImplMetal4_TrackResidentTexture(ctx, renderPassDescriptor.colorAttachments[0].texture);
 
     bd->SharedMetalContext.currentConstantBufferIndex = 0;
     [bd->SharedMetalContext.events[frameInFlightIndex] waitUntilSignaledValue:bd->SharedMetalContext.eventValues[frameInFlightIndex].unsignedLongLongValue timeoutMS:UINT64_MAX];
@@ -353,6 +361,7 @@ static void ImGui_ImplMetal4_RenderDrawData(ImDrawData* draw_data, id<MTL4Comman
     // Render command lists
     size_t vertexBufferOffset = 0;
     size_t indexBufferOffset = 0;
+    id<MTLTexture> lastTrackedTexture = nil; // consecutive draw commands mostly use the same texture: track it once
     for (const ImDrawList* draw_list : draw_data->CmdLists)
     {
         memcpy((char*)vertexBuffer.buffer.contents + vertexBufferOffset, draw_list->VtxBuffer.Data, (size_t)draw_list->VtxBuffer.Size * sizeof(ImDrawVert));
@@ -401,7 +410,11 @@ static void ImGui_ImplMetal4_RenderDrawData(ImDrawData* draw_data, id<MTL4Comman
                 if (tex_id != ImTextureID_Invalid)
                 {
                     id<MTLTexture> texture = (__bridge id<MTLTexture>)(void*)(intptr_t)tex_id;
-                    ImGui_ImplMetal4_TrackResidentTexture(ctx, texture);
+                    if (texture != lastTrackedTexture)
+                    {
+                        ImGui_ImplMetal4_TrackResidentTexture(ctx, texture);
+                        lastTrackedTexture = texture;
+                    }
                     [bd->SharedMetalContext.currentArgumentTable setTexture:texture.gpuResourceID atIndex:0];
                 }
 
