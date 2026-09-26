@@ -98,7 +98,7 @@ struct ImGui_Metal4_ConstantData
 @property (nonatomic, strong) id<MTLSamplerState>           samplerStateLinear;
 @property (nonatomic, strong) id<MTLSamplerState>           samplerStateNearest;
 @property (nonatomic, strong) id<MTLResidencySet>           residencySet;
-@property (nonatomic, strong) NSMapTable<id<MTLTexture>, NSNumber*>* residentDrawables; // render target -> frame it was last used
+@property (nonatomic, strong) NSMapTable<id<MTLTexture>, NSNumber*>* residentTextures; // render target or sampled texture -> frame it was last used
 @property (nonatomic, assign) uint64_t                     residencyFrameCounter;
 @property (nonatomic, strong) Metal4FramebufferDescriptor*  framebufferDescriptor;
 @property (nonatomic, strong) NSMutableDictionary*          renderPipelineStateCache;
@@ -164,14 +164,16 @@ bool ImGui_ImplMetal4_CreateDeviceObjects(MTL::Device* device)
 
 #pragma mark - Dear ImGui Metal Backend API
 
-// The render target comes from the app (e.g. a CAMetalLayer drawable) and must be in the residency set.
-static void ImGui_ImplMetal4_TrackResidentDrawable(Metal4Context* ctx, id<MTLTexture> texture)
+// A texture used this frame must be in the residency set: the render target (it comes from the app, e.g. a CAMetalLayer
+// drawable) or a texture a draw samples (a user texture or one of our ImTextureData textures). The set retains it, which
+// keeps it alive until its last frame has completed on the GPU (Metal 4 command buffers don't retain their resources).
+static void ImGui_ImplMetal4_TrackResidentTexture(Metal4Context* ctx, id<MTLTexture> texture)
 {
     if (texture == nil)
         return;
-    if ([ctx.residentDrawables objectForKey:texture] == nil)
+    if ([ctx.residentTextures objectForKey:texture] == nil)
         [ctx.residencySet addAllocation:texture];
-    [ctx.residentDrawables setObject:@(ctx.residencyFrameCounter) forKey:texture];
+    [ctx.residentTextures setObject:@(ctx.residencyFrameCounter) forKey:texture];
 }
 
 void ImGui_ImplMetal4_NewFrame(MTL4RenderPassDescriptor* renderPassDescriptor, int frameInFlightIndex)
@@ -188,23 +190,27 @@ void ImGui_ImplMetal4_NewFrame(MTL4RenderPassDescriptor* renderPassDescriptor, i
     if (bd->SharedMetalContext.depthStencilState == nil)
         ImGui_ImplMetal4_CreateDeviceObjects(bd->SharedMetalContext.device);
 
-    // A live resize makes a new drawable every frame: evict those unused for a few frames, the GPU is done with them.
+    // Evict textures unused for a few frames, the GPU is done with them: a live resize makes a new drawable every frame,
+    // and the app may stop drawing a user texture (dropping the set's reference frees a texture the app released).
+    // A texture drawn again after eviction is simply made resident again.
     Metal4Context* ctx = bd->SharedMetalContext;
     ctx.residencyFrameCounter++;
-    NSMutableArray<id<MTLTexture>>* staleDrawables = nil;
-    for (id<MTLTexture> texture in ctx.residentDrawables)
-        if (ctx.residencyFrameCounter - [[ctx.residentDrawables objectForKey:texture] unsignedLongLongValue] >= ctx.framesInFlight + 2)
+    NSMutableArray<id<MTLTexture>>* staleTextures = nil;
+    for (id<MTLTexture> texture in ctx.residentTextures)
+        if (ctx.residencyFrameCounter - [[ctx.residentTextures objectForKey:texture] unsignedLongLongValue] >= ctx.framesInFlight + 2)
         {
-            if (staleDrawables == nil)
-                staleDrawables = [NSMutableArray array];
-            [staleDrawables addObject:texture];
+            if (staleTextures == nil)
+                staleTextures = [NSMutableArray array];
+            [staleTextures addObject:texture];
         }
-    for (id<MTLTexture> texture in staleDrawables)
+    for (id<MTLTexture> texture in staleTextures)
     {
         [ctx.residencySet removeAllocation:texture];
-        [ctx.residentDrawables removeObjectForKey:texture];
+        [ctx.residentTextures removeObjectForKey:texture];
     }
-    ImGui_ImplMetal4_TrackResidentDrawable(ctx, renderPassDescriptor.colorAttachments[0].texture);
+    if (staleTextures != nil)
+        [ctx.residencySet commit];
+    ImGui_ImplMetal4_TrackResidentTexture(ctx, renderPassDescriptor.colorAttachments[0].texture);
 
     bd->SharedMetalContext.currentConstantBufferIndex = 0;
     [bd->SharedMetalContext.events[frameInFlightIndex] waitUntilSignaledValue:bd->SharedMetalContext.eventValues[frameInFlightIndex].unsignedLongLongValue timeoutMS:UINT64_MAX];
@@ -395,7 +401,7 @@ static void ImGui_ImplMetal4_RenderDrawData(ImDrawData* draw_data, id<MTL4Comman
                 if (tex_id != ImTextureID_Invalid)
                 {
                     id<MTLTexture> texture = (__bridge id<MTLTexture>)(void*)(intptr_t)tex_id;
-                    [bd->SharedMetalContext.residencySet addAllocation:texture];
+                    ImGui_ImplMetal4_TrackResidentTexture(ctx, texture);
                     [bd->SharedMetalContext.currentArgumentTable setTexture:texture.gpuResourceID atIndex:0];
                 }
 
@@ -483,7 +489,8 @@ void ImGui_ImplMetal4_UpdateTexture(ImTextureData* tex)
         textureDescriptor.storageMode = MTLStorageModeShared;
 
         id <MTLTexture> texture = [bd->SharedMetalContext.device newTextureWithDescriptor:textureDescriptor];
-        [bd->SharedMetalContext.residencySet addAllocation:texture];
+        // Not added to the residency set here: like user textures, it is made resident when drawn (and
+        // evicted once no longer drawn, e.g. after being destroyed), see ImGui_ImplMetal4_TrackResidentTexture().
         [texture replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)tex->Width, (NSUInteger)tex->Height) mipmapLevel:0 withBytes:tex->Pixels bytesPerRow:(NSUInteger)tex->Width * 4];
         Metal4Texture* backend_tex = [[Metal4Texture alloc] initWithTexture:texture];
 
@@ -524,7 +531,7 @@ bool ImGui_ImplMetal4_CreateDeviceObjects(id<MTLDevice> device)
         bd->SharedMetalContext.residencySet = [device newResidencySetWithDescriptor:residencySetDescriptor error:&error];
         IM_ASSERT(bd->SharedMetalContext.residencySet != nil && error == nil);
         [bd->SharedMetalContext.commandQueue addResidencySet:bd->SharedMetalContext.residencySet];
-        bd->SharedMetalContext.residentDrawables = [NSMapTable strongToStrongObjectsMapTable];
+        bd->SharedMetalContext.residentTextures = [NSMapTable strongToStrongObjectsMapTable];
         bd->SharedMetalContext.residencyFrameCounter = 0;
     }
 
