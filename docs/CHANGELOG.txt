@@ -475,6 +475,9 @@ Other Changes:
     to showcase new rendering features that previously hit limitations.
   - Style Editor: fixed style/colors combo box applying style when opening Combo.
 - Backends:
+  - Metal4: evict textures not drawn for framesInFlight+2 frames from the residency set, which
+    retains them: user textures (ImTextureID) were never released once drawn. Font atlas textures
+    are now made resident when drawn rather than at creation.
   - QNX: added QNX Screen backend. (#9492) [@mgorchak-blackberry]
   - Metal, Metal4: added support for rendering inside a render pass with multiple color
     attachments (e.g. when merged with other passes): we render to the first color attachment
