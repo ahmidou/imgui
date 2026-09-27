@@ -27,6 +27,7 @@
 //  2026-11-05: [Docking] Present secondary viewport windows without vsync by default, matching other backends. Added ImGui_ImplMetal_SetDisplaySyncEnabled(). (#9501, #9608)
 //  2026-10-30: Metal 4: add the render target texture passed to NewFrame() to the residency set, evicting drawables unused for a few frames. (#9549)
 //  2026-10-06: Added support for render passes with multiple color attachments: we render to the first one and leave the others untouched. (#9574)
+//  2026-09-26: Metal 4: secondary viewports' render encoders start with a consumer queue barrier, so they can sample textures rendered earlier on a shared queue.
 //  2026-09-26: Metal 4: evict textures not drawn for framesInFlight+2 frames from the residency set (fixes user textures never being released).
 //  2026-09-07: Round framebuffer dimensions to the nearest integer instead of truncating them. (#9538, 9515, #8628)
 //  2026-08-06: Metal 4: fixed resizing windows losing framebuffer scale. (#6828, #8856)
@@ -1050,6 +1051,10 @@ static void ImGui_ImplMetal_RenderWindow(ImGuiViewport* viewport, void*)
     [commandBuffer useResidencySet:data->MetalLayer.residencySet];
 
     id <MTL4RenderCommandEncoder> renderEncoder = [commandBuffer renderCommandEncoderWithDescriptor:renderPassDescriptor];
+    // Metal 4 doesn't order command buffers on a queue: user textures this window samples may have been rendered by earlier
+    // work on the (possibly shared) queue, so make the fragment stage wait for it and see its writes. Only this pass's fragment
+    // stage waits (its vertex work and load/clear can still overlap); it serializes its fragment work behind earlier queue work.
+    [renderEncoder barrierAfterQueueStages:MTLStageAll beforeStages:MTLStageFragment visibilityOptions:MTL4VisibilityOptionDevice];
 #ifdef IMGUI_IMPL_METAL_CPP
     Metal4FramebufferDescriptor* framebufferDescriptor = [[[Metal4FramebufferDescriptor alloc] initWithRenderPassDescriptor:renderPassDescriptor] autorelease];
 #else
