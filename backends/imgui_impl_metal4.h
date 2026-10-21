@@ -7,6 +7,7 @@
 //  [X] Renderer: Large meshes support (64k+ vertices) even with 16-bit indices (ImGuiBackendFlags_RendererHasVtxOffset).
 //  [X] Renderer: Texture updates support for dynamic font atlas (ImGuiBackendFlags_RendererHasTextures).
 //  [X] Renderer: Multi-viewport support (multiple windows).
+//  [X] Renderer: Expose selected render state for draw callbacks to use. Access in '(ImGui_ImplXXXX_RenderState*)GetPlatformIO().Renderer_RenderState'.
 // Missing features or Issues:
 //  [ ] Texture view pool support? Reevaluate which type to use for ImtextureID.
 
@@ -57,6 +58,19 @@ IMGUI_IMPL_API void ImGui_ImplMetal4_DestroyDeviceObjects();
 
 // (Advanced) Use e.g. if you need to precisely control the timing of texture updates (e.g. for staged rendering), by setting ImDrawData::Textures = nullptr to handle this manually.
 IMGUI_IMPL_API void ImGui_ImplMetal4_UpdateTexture(ImTextureData* tex);
+
+// [BETA] Selected render state data shared with callbacks.
+// This is temporarily stored in GetPlatformIO().Renderer_RenderState during the ImGui_ImplMetal4_RenderDrawData() call,
+// for every viewport's: a callback draws into the window it is in.
+//      ImGui_ImplMetal4_RenderState* render_state = (ImGui_ImplMetal4_RenderState*)ImGui::GetPlatformIO().Renderer_RenderState;
+// A callback that changes the encoder's state (pipeline, argument table, scissor) must be followed by
+// ImDrawCallback_ResetRenderState. DrawData gives the framebuffer's position and scale, for the scissor.
+struct ImGui_ImplMetal4_RenderState
+{
+    id<MTL4CommandBuffer>           CommandBuffer;
+    id<MTL4RenderCommandEncoder>    RenderCommandEncoder;
+    ImDrawData*                     DrawData;
+};
 
 #endif
 

@@ -21,6 +21,7 @@
 
 // CHANGELOG
 // (minor and older changes stripped away, please see git history for details)
+//  2026-10-20: Metal 4: Expose selected render state in ImGui_ImplMetal4_RenderState, which you can access in 'void* platform_io.Renderer_RenderState' during draw callbacks.
 //  2026-09-26: Metal 4: secondary viewports' render encoders start with a consumer queue barrier, so they can sample textures rendered earlier on a shared queue. Shutdown removes the residency set from the queue.
 //  2026-09-26: Metal 4: evict textures not drawn for framesInFlight+2 frames from the residency set (fixes user textures never being released).
 //  2026-09-07: Round framebuffer dimensions to the nearest integer instead of truncating them. (#9538, 9515, #8628)
@@ -349,6 +350,14 @@ void ImGui_ImplMetal4_RenderDrawData(ImDrawData* draw_data, id<MTL4CommandBuffer
     
     ImGui_ImplMetal4_SetupRenderState(draw_data, commandBuffer, commandEncoder, renderPipelineState, vertexBuffer, 0);
     bd->SharedMetalContext.currentConstantBufferIndex++;
+
+    // Setup render state structure (for callbacks and custom texture bindings)
+    ImGuiPlatformIO& platform_io = ImGui::GetPlatformIO();
+    ImGui_ImplMetal4_RenderState render_state;
+    render_state.CommandBuffer = commandBuffer;
+    render_state.RenderCommandEncoder = commandEncoder;
+    render_state.DrawData = draw_data;
+    platform_io.Renderer_RenderState = &render_state;
     
     // Will project scissor/clipping rectangles into framebuffer space
     ImVec2 clip_off = draw_data->DisplayPos;         // (0,0) unless using multi-viewports
@@ -439,6 +448,8 @@ void ImGui_ImplMetal4_RenderDrawData(ImDrawData* draw_data, id<MTL4CommandBuffer
         [slotInUse addObject:indexBuffer];
     }
     
+    platform_io.Renderer_RenderState = nullptr;
+
     // Commit residency set
     [bd->SharedMetalContext.residencySet commit];
     bd->RenderCommandEncoder = nil;
