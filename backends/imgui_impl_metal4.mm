@@ -21,6 +21,7 @@
 
 // CHANGELOG
 // (minor and older changes stripped away, please see git history for details)
+//  2026-10-21: Metal 4: ImDrawCallback_ResetRenderState keeps the viewport's own projection slot (it took the next viewport's: with several viewports, draws after a reset used another viewport's projection).
 //  2026-10-20: Metal 4: Expose selected render state in ImGui_ImplMetal4_RenderState, which you can access in 'void* platform_io.Renderer_RenderState' during draw callbacks.
 //  2026-10-06: Added support for render passes with multiple color attachments: we render to the first one and leave the others untouched. (#9574)
 //  2026-09-26: Metal 4: secondary viewports' render encoders start with a consumer queue barrier, so they can sample textures rendered earlier on a shared queue. Shutdown removes the residency set from the queue.
@@ -352,7 +353,6 @@ void ImGui_ImplMetal4_RenderDrawData(ImDrawData* draw_data, id<MTL4CommandBuffer
     }
     
     ImGui_ImplMetal4_SetupRenderState(draw_data, commandBuffer, commandEncoder, renderPipelineState, vertexBuffer, 0);
-    bd->SharedMetalContext.currentConstantBufferIndex++;
 
     // Setup render state structure (for callbacks and custom texture bindings)
     ImGuiPlatformIO& platform_io = ImGui::GetPlatformIO();
@@ -452,6 +452,11 @@ void ImGui_ImplMetal4_RenderDrawData(ImDrawData* draw_data, id<MTL4CommandBuffer
     }
     
     platform_io.Renderer_RenderState = nullptr;
+
+    // This viewport's projection slot, only now given up: ImDrawCallback_ResetRenderState re-runs SetupRenderState, which
+    // must write and bind this viewport's slot again, not the next viewport's (whose matrix would overwrite it before the
+    // GPU runs this viewport's later draws).
+    bd->SharedMetalContext.currentConstantBufferIndex++;
 
     // Commit residency set
     [bd->SharedMetalContext.residencySet commit];
