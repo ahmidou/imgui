@@ -26,6 +26,7 @@
 //  2026-11-16: Worked around rendering artifacts by aligning 16-bit index buffer addresses to 4 bytes. / Fixed vertex/index buffers being reused by a later draw in the same frame. (#9622, #9625) / Remove the residency set from the command queue on shutdown so the queue can be reused.
 //  2026-11-05: [Docking] Present secondary viewport windows without vsync by default, matching other backends. Added ImGui_ImplMetal_SetDisplaySyncEnabled(). (#9501, #9608)
 //  2026-10-30: Metal 4: add the render target texture passed to NewFrame() to the residency set, evicting drawables unused for a few frames. (#9549)
+//  2026-10-20: Metal 4: Expose selected render state in ImGui_ImplMetal4_RenderState, which you can access in 'void* platform_io.Renderer_RenderState' during draw callbacks.
 //  2026-10-06: Added support for render passes with multiple color attachments: we render to the first one and leave the others untouched. (#9574)
 //  2026-09-26: Metal 4: secondary viewports' render encoders start with a consumer queue barrier, so they can sample textures rendered earlier on a shared queue.
 //  2026-09-26: Metal 4: evict textures not drawn for framesInFlight+2 frames from the residency set (fixes user textures never being released).
@@ -354,6 +355,14 @@ static void ImGui_ImplMetal4_RenderDrawData(ImDrawData* draw_data, id<MTL4Comman
     }
     
     ImGui_ImplMetal4_SetupRenderState(draw_data, commandEncoder, renderPipelineState, vertexBuffer, 0, constantBufferIndex);
+
+    // Setup render state structure (for callbacks and custom texture bindings)
+    ImGuiPlatformIO& platform_io = ImGui::GetPlatformIO();
+    ImGui_ImplMetal4_RenderState render_state;
+    render_state.CommandBuffer = commandBuffer;
+    render_state.RenderCommandEncoder = commandEncoder;
+    render_state.DrawData = draw_data;
+    platform_io.Renderer_RenderState = &render_state;
     
     // Will project scissor/clipping rectangles into framebuffer space
     ImVec2 clip_off = draw_data->DisplayPos;         // (0,0) unless using multi-viewports
@@ -451,6 +460,8 @@ static void ImGui_ImplMetal4_RenderDrawData(ImDrawData* draw_data, id<MTL4Comman
         [slotCache addObject:indexBuffer];
     }
     
+    platform_io.Renderer_RenderState = nullptr;
+
     // Commit residency set
     [bd->SharedMetalContext.residencySet commit];
     bd->RenderCommandEncoder = nil;
