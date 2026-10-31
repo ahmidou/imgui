@@ -7,6 +7,7 @@
 //  [X] Renderer: Large meshes support (64k+ vertices) even with 16-bit indices (ImGuiBackendFlags_RendererHasVtxOffset).
 //  [X] Renderer: Texture updates support for dynamic font atlas (ImGuiBackendFlags_RendererHasTextures).
 //  [X] Renderer: Multi-viewport support (multiple windows).
+//  [X] Renderer: Expose selected render state for draw callbacks to use. Access with ImGui_ImplMetal4_GetRenderState().
 
 // Missing features or Issues:
 //  [ ] Texture view pool support? Reevaluate which type to use for ImtextureID.
@@ -125,6 +126,11 @@ struct ImGui_ImplMetal4_Data
 };
 
 static ImGui_ImplMetal4_Data*    ImGui_ImplMetal4_GetBackendData()    { return ImGui::GetCurrentContext() ? (ImGui_ImplMetal4_Data*)ImGui::GetIO().BackendRendererUserData : nullptr; }
+
+ImGui_ImplMetal4_RenderState* ImGui_ImplMetal4_GetRenderState()
+{
+    return (ImGui_ImplMetal4_RenderState*)ImGui::GetPlatformIO().Renderer_RenderState;
+}
 static void                      ImGui_ImplMetal4_DestroyBackendData(){ IM_DELETE(ImGui_ImplMetal4_GetBackendData()); }
 
 static inline CFTimeInterval    GetMachAbsoluteTimeInSeconds()      { return (CFTimeInterval)(double)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9); }
