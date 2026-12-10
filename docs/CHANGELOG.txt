@@ -89,6 +89,9 @@ Other Changes:
     fractional ClipRect values gets interpreted the same way. (#9641, #4464) [@johmani]
   - GLFW: on Windows/X11/Wayland, if GLFW_LOCK_KEY_MODS is set (GLFW 3.3+): translate
     keypad presses when NumLock is disabled. (#9627) [@JamesWrigley]
+  - Metal4: add the render target texture passed to `ImGui_ImplMetal4_NewFrame()` to the
+    residency set (needed when the render pass is not created by MTKView), evicting drawables
+    unused for a few frames so it doesn't grow during a live resize. (#9549) [@ahmidou]
   - SDL2: on Windows/X11/Wayland, when NumLock is disabled, translate keypad presses
     to their respective legacy alternative (7=Home, 8=UpArrow, 9=PageUp, etc.). (#9627)
   - SDL3: check for `SDLK_KP_xxxx keys` instead of `SDL_SCANCODE_KP_xxxx` scancodes,

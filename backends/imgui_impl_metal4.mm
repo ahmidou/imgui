@@ -20,6 +20,7 @@
 // CHANGELOG
 // (minor and older changes stripped away, please see git history for details)
 //  2026-11-16: Worked around rendering artifacts by aligning 16-bit index buffer addresses to 4 bytes. / Fixed vertex/index buffers being reused by a later draw in the same frame. (#9622, #9625) / Remove the residency set from the command queue on shutdown so the queue can be reused.
+//  2026-10-30: Metal 4: add the render target texture passed to NewFrame() to the residency set, evicting drawables unused for a few frames. (#9549)
 //  2026-10-06: Added support for render passes with multiple color attachments: we render to the first one and leave the others untouched. (#9574)
 //  2026-09-07: Round framebuffer dimensions to the nearest integer instead of truncating them. (#9538, 9515, #8628)
 //  2026-07-07: Metal 4: Added metal-cpp support. (#9461)
@@ -78,6 +79,8 @@ struct ImGui_Metal4_ConstantData
 @property (nonatomic, strong) id<MTLSamplerState>           samplerStateLinear;
 @property (nonatomic, strong) id<MTLSamplerState>           samplerStateNearest;
 @property (nonatomic, strong) id<MTLResidencySet>           residencySet;
+@property (nonatomic, strong) NSMapTable<id<MTLTexture>, NSNumber*>* residentDrawables; // render target -> frame it was last used
+@property (nonatomic, assign) uint64_t                     residencyFrameCounter;
 @property (nonatomic, strong) Metal4FramebufferDescriptor*  framebufferDescriptor;
 @property (nonatomic, strong) NSMutableDictionary*          renderPipelineStateCache;
 @property (nonatomic, assign) NSUInteger                    framesInFlight;
@@ -140,6 +143,16 @@ bool ImGui_ImplMetal4_CreateDeviceObjects(MTL::Device* device)
 
 #pragma mark - Dear ImGui Metal Backend API
 
+// The render target comes from the app (e.g. a CAMetalLayer drawable) and must be in the residency set.
+static void ImGui_ImplMetal4_TrackResidentDrawable(Metal4Context* ctx, id<MTLTexture> texture)
+{
+    if (texture == nil)
+        return;
+    if ([ctx.residentDrawables objectForKey:texture] == nil)
+        [ctx.residencySet addAllocation:texture];
+    [ctx.residentDrawables setObject:@(ctx.residencyFrameCounter) forKey:texture];
+}
+
 void ImGui_ImplMetal4_NewFrame(MTL4RenderPassDescriptor* renderPassDescriptor, int frameInFlightIndex)
 {
     ImGui_ImplMetal4_Data* bd = ImGui_ImplMetal4_GetBackendData();
@@ -153,6 +166,24 @@ void ImGui_ImplMetal4_NewFrame(MTL4RenderPassDescriptor* renderPassDescriptor, i
     bd->SharedMetalContext.currentFrameSlot = (NSUInteger)frameInFlightIndex;
     if (bd->SharedMetalContext.depthStencilState == nil)
         ImGui_ImplMetal4_CreateDeviceObjects(bd->SharedMetalContext.device);
+
+    // A live resize makes a new drawable every frame: evict those unused for a few frames, the GPU is done with them.
+    Metal4Context* ctx = bd->SharedMetalContext;
+    ctx.residencyFrameCounter++;
+    NSMutableArray<id<MTLTexture>>* staleDrawables = nil;
+    for (id<MTLTexture> texture in ctx.residentDrawables)
+        if (ctx.residencyFrameCounter - [[ctx.residentDrawables objectForKey:texture] unsignedLongLongValue] >= ctx.framesInFlight + 2)
+        {
+            if (staleDrawables == nil)
+                staleDrawables = [NSMutableArray array];
+            [staleDrawables addObject:texture];
+        }
+    for (id<MTLTexture> texture in staleDrawables)
+    {
+        [ctx.residencySet removeAllocation:texture];
+        [ctx.residentDrawables removeObjectForKey:texture];
+    }
+    ImGui_ImplMetal4_TrackResidentDrawable(ctx, renderPassDescriptor.colorAttachments[0].texture);
 
     // The application has finished GPU work for this slot before reusing it.
     @synchronized(bd->SharedMetalContext.bufferCacheLock)
@@ -434,6 +465,8 @@ bool ImGui_ImplMetal4_CreateDeviceObjects(id<MTLDevice> device)
         bd->SharedMetalContext.residencySet = [device newResidencySetWithDescriptor:residencySetDescriptor error:&error];
         IM_ASSERT(bd->SharedMetalContext.residencySet != nil && error == nil);
         [bd->SharedMetalContext.commandQueue addResidencySet:bd->SharedMetalContext.residencySet];
+        bd->SharedMetalContext.residentDrawables = [NSMapTable strongToStrongObjectsMapTable];
+        bd->SharedMetalContext.residencyFrameCounter = 0;
     }
 
     MTLDepthStencilDescriptor* depthStencilDescriptor = [[MTLDepthStencilDescriptor alloc] init];
