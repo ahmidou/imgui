@@ -407,7 +407,10 @@ static CVReturn displayLinkCallback(CVDisplayLinkRef, const CVTimeStamp*, const 
     [self.commandQueue waitForDrawable:drawable];
     [self.commandQueue commit:&commandBuffer count:1];
     [self.commandQueue signalDrawable:drawable];
-    [drawable present];
+    // In a transaction (live resize), present once the GPU work is done (below), or it lands in a later
+    // CATransaction than the window's new size.
+    if (!layer.presentsWithTransaction)
+        [drawable present];
 
     // Free the slot once the frame's GPU work is done (capture the semaphore, not self).
     uint64_t v = ++self.frameValue;
@@ -416,6 +419,11 @@ static CVReturn displayLinkCallback(CVDisplayLinkRef, const CVTimeStamp*, const 
     [self.frameEvent notifyListener:self.frameListener atValue:v block:^(id<MTLSharedEvent>, uint64_t){
         dispatch_semaphore_signal(sema);
     }];
+    if (layer.presentsWithTransaction)
+    {
+        [self.frameEvent waitUntilSignaledValue:v timeoutMS:UINT64_MAX];
+        [drawable present];
+    }
 }
 
 -(void)shutdown
