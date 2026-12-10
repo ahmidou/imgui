@@ -98,6 +98,9 @@ Other Changes:
 - Examples:
   - GLFW/SDL2/SDL3+WebGPU: first request adapter with Core feature level,
     fall back to Compatibility. (#9643) [@johmani]
+  - Apple+Metal4: fixed frames in flight: the index passed to `ImGui_ImplMetal4_NewFrame()`
+    was always 0 and the single command allocator was reset without waiting for the GPU.
+    Now rotates slots, uses one allocator per slot and waits for the slot's previous frame. (#9549) [@ahmidou]
 
 
 -----------------------------------------------------------------------
